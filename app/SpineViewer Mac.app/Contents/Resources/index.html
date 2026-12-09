@@ -1,0 +1,186 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+*{box-sizing:border-box}body{margin:0;background:#191b21;color:#eff0f4;font:13px -apple-system,BlinkMacSystemFont,sans-serif}header{height:62px;background:#262931;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid #393b47}h1{font-size:15px;margin:0 12px 0 0}button{background:#6557d6;border:0;border-radius:7px;padding:9px 13px;color:white;cursor:pointer}button.alt{background:#414653}.content{display:flex;height:calc(100vh - 62px)}aside{width:300px;min-width:220px;border-right:1px solid #3a3c46;display:flex;flex-direction:column}#search{margin:14px 12px 8px;padding:9px;background:#292c35;border:1px solid #424653;border-radius:7px;color:white}#count{padding:4px 14px;color:#a3a9b7}#list{overflow:auto;flex:1;padding:4px 8px}.item{display:block;width:100%;text-align:left;background:transparent;color:inherit;padding:10px;border-radius:7px;cursor:pointer;overflow:hidden}.item:hover{background:#30333c}.item.selected{background:#464178}.name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}.details{margin-top:4px;color:#afb5c3;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}main{flex:1;min-width:0;display:flex;flex-direction:column}.bar{min-height:52px;display:flex;align-items:center;gap:8px;padding:8px 14px;background:#202229}.bar select{max-width:220px;background:#353944;color:#eee;border:1px solid #4a4e5b;border-radius:6px;padding:7px}#status{color:#bec4d2;overflow:hidden;text-overflow:ellipsis}.controls{display:flex;align-items:center;gap:8px;padding:8px 14px;background:#282b33;border-bottom:1px solid #3a3d48;flex-wrap:wrap}.controls[hidden]{display:none}.controls select{max-width:150px;background:#353944;color:#eee;border:1px solid #4a4e5b;border-radius:6px;padding:7px}.controls label{color:#c5c9d1}.controls input{accent-color:#7768e8}#frame{border:0;flex:1;width:100%;background:#292b33}.empty{margin:auto;color:#aeb5c2;text-align:center;line-height:2}#frame[hidden], .empty[hidden], select[hidden]{display:none}
+aside{position:relative;min-height:0}
+#folderName{margin:12px 14px 0;color:#eff0f4;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#libraryHint{padding:10px 14px 14px;color:#a3a9b7}
+#dropTarget{position:absolute;inset:5px;z-index:1;display:grid;place-items:center;text-align:center;border:2px dashed #9c90fc;border-radius:9px;background:#222036ee;color:#eeeaff;font-weight:600;pointer-events:none}
+#dropTarget[hidden]{display:none}
+#frame{min-height:0}
+.viewport-controls{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.viewport-controls button{padding:6px 8px}
+#zoomLevel{min-width:42px;text-align:center;color:#d8d9ea;font-variant-numeric:tabular-nums}
+</style></head><body><header><h1>Spine 预览 Mac</h1><button onclick="native('folder')">导入文件夹</button><button class="alt" onclick="native('files')">选择文件</button><button class="alt" onclick="resetLibrary()">清空</button></header><div class="content"><aside id="sidebar"><div id="folderName" hidden></div><input id="search" placeholder="搜索素材名称或路径"><div id="count">尚未导入素材</div><div id="list"></div><div id="libraryHint">将文件夹拖到此处导入</div>
+<div id="dropTarget" hidden>松开以导入文件夹</div></aside><main><div class="bar"><span>图集</span><select id="atlas" hidden></select><button id="open" hidden>预览</button><span id="status">导入文件夹后选择模型</span></div><div id="controls" class="controls" hidden><label for="animation">动画</label><select id="animation"></select><label for="skin">皮肤</label><select id="skin"></select><label for="speed">速度</label><select id="speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select><button id="toggle" class="alt">暂停</button><label for="background">背景</label><select id="background"><option value="#00000000">透明</option><option value="#292b33ff">深色</option><option value="#ffffffff">白色</option><option value="#00aa00ff">绿色</option></select><label for="alpha">Alpha</label><select id="alpha">
+<option value="auto">自动</option><option value="straight">直通</option><option value="pma">预乘</option>
+</select><label><input type="checkbox" id="bones">显示骨骼</label><span class="viewport-controls" role="group" aria-label="画布视图">
+<button id="zoomOut" class="alt" aria-label="缩小" title="缩小（−）">−</button>
+<output id="zoomLevel" aria-label="相对适应窗口的缩放比例">100%</output>
+<button id="zoomIn" class="alt" aria-label="放大" title="放大（+）">+</button>
+<button id="fit" class="alt" title="适应窗口（双击画布或按 0）">适应窗口</button>
+</span><button id="export">导出 PNG</button></div><div id="empty" class="empty">导入 Spine 导出文件夹<br>选择左侧素材开始预览</div><iframe id="frame" hidden></iframe></main></div><script>
+const $=id=>document.getElementById(id), state={models:[],atlases:[],versions:[],visibleModels:300,selected:null,payload:null};const native=(name,body={})=>window.webkit.messageHandlers[name].postMessage(body);function status(s){$('status').textContent=s}function clearPreview(text){$('controls').hidden=true;$('frame').hidden=true;$('empty').hidden=false;$('empty').textContent=text}function showError(s){clearPreview('无法预览，请查看上方提示');status(s)}
+function showFolderDrop(show) {
+    $('dropTarget').hidden = !show;
+}
+
+function reportSidebar() {
+    const rect = $('sidebar').getBoundingClientRect();
+    native('sidebar', [rect.x, rect.y, rect.width, rect.height]);
+}
+
+new ResizeObserver(reportSidebar).observe($('sidebar'));
+reportSidebar();
+
+function removeViewer() {
+    const placeholder = document.createElement('iframe');
+    placeholder.id = 'frame';
+    placeholder.title = 'Spine 动画预览';
+    placeholder.hidden = true;
+    $('frame').replaceWith(placeholder);
+    state.payload = null;
+}
+
+function setFolderLabel(name) {
+    const label = $('folderName');
+    label.textContent = label.title = name;
+    label.hidden = !name;
+}
+
+function discardLibrary() {
+    state.models = [];
+    state.atlases = [];
+    state.selected = null;
+    state.visibleModels = 300;
+    $('search').value = '';
+    $('atlas').replaceChildren();
+    $('atlas').hidden = true;
+    $('open').hidden = true;
+    $('list').replaceChildren();
+    removeViewer();
+}
+
+function resetLibrary() {
+    native('reset');
+    discardLibrary();
+    setFolderLabel('');
+    $('count').textContent = '尚未导入素材';
+    clearPreview('导入 Spine 导出文件夹，选择左侧素材开始预览');
+    status('导入文件夹后选择模型');
+}
+
+function beginLibraryImport(folder) {
+    discardLibrary();
+    setFolderLabel(folder);
+    $('count').textContent = '正在扫描…';
+    clearPreview('正在扫描素材…');
+    status('正在扫描素材目录…');
+}
+
+function setLibrary(data) {
+    state.models = data.models;
+    state.atlases = data.atlases;
+    state.versions = data.versions;
+    setFolderLabel(data.folder ?? '');
+    showList();
+    clearPreview(data.models.length ? '选择左侧素材开始预览' : '未发现 Spine 骨骼文件');
+    status(data.models.length ? '选择左侧模型' : '请选择包含 Spine 导出文件的目录');
+}
+function showList() {
+    const query = $('search').value.trim().toLowerCase();
+    const models = state.models.filter(model => model.path.toLowerCase().includes(query));
+    $('count').textContent = models.length + ' / ' + state.models.length + ' 个模型';
+    const list = $('list');
+    const scrollTop = list.scrollTop;
+    const fragment = document.createDocumentFragment();
+    for (const model of models.slice(0, state.visibleModels)) {
+        const item = document.createElement('button');
+        item.className = 'item' + (state.selected === model.id ? ' selected' : '');
+        const name = document.createElement('div');
+        name.className = 'name';
+        name.textContent = model.path.split('/').pop();
+        const details = document.createElement('div');
+        details.className = 'details';
+        details.textContent = model.version + ' · ' + model.path;
+        item.append(name, details);
+        item.onclick = () => selectModel(model);
+        item.oncontextmenu = event => {
+            event.preventDefault();
+            const rect = item.getBoundingClientRect();
+            const keyboard = event.clientX === 0 && event.clientY === 0;
+            native('assetMenu', {
+                id: model.id,
+                x: keyboard ? rect.left + 16 : event.clientX,
+                y: keyboard ? rect.bottom : event.clientY
+            });
+        };
+        fragment.append(item);
+    }
+    if (models.length > state.visibleModels) {
+        const more = document.createElement('button');
+        more.className = 'item';
+        more.textContent = '显示更多';
+        more.onclick = () => {
+            state.visibleModels += 300;
+            showList();
+        };
+        fragment.append(more);
+    }
+    list.replaceChildren(fragment);
+    list.scrollTop = scrollTop;
+}
+$('search').oninput = () => {
+    state.visibleModels = 300;
+    $('list').scrollTop = 0;
+    showList();
+};
+function selectModel(model) {
+    clearPreview('正在准备预览…');
+    state.selected = model.id;
+    showList();
+    const select = $('atlas');
+    select.replaceChildren();
+    const slash = model.path.lastIndexOf('/');
+    const dir = model.path.slice(0, slash + 1);
+    const normalize = name => name
+        .replace(/ #\d+/g, '')
+        .replace(/(?:\.(?:atlas|json|skel|txt|bytes))+$/i, '')
+        .toLowerCase();
+    const fileName = model.path.slice(slash + 1);
+    const stem = normalize(fileName);
+    const modelParts = model.path.split('/');
+    const atlases = state.atlases.flatMap(atlas => {
+        const path = atlas.path;
+        const lastSlash = path.lastIndexOf('/');
+        const atlasFile = path.slice(lastSlash + 1);
+        const name = normalize(atlasFile);
+        const sameDirectory = path.slice(0, lastSlash + 1) === dir;
+        if (!sameDirectory && name !== stem) return [];
+        const duplicate = / #\d+/.test(fileName) === / #\d+/.test(atlasFile);
+        const common = path.split('/').findIndex((part, i) => part !== modelParts[i]);
+        return [{...atlas, score: (name === stem ? 1000 : 0) + (sameDirectory ? 500 : 0) + (duplicate ? 20 : 0) + common}];
+    }).sort((a, b) => b.score - a.score);
+    for (const atlas of atlases) select.add(new Option(atlas.path, atlas.id));
+    if (model.isJson) select.add(new Option('使用散图（无图集）', 'loose'));
+    select.hidden = false;
+    $('open').hidden = false;
+    if (!select.options.length) return showError('未找到配套 .atlas 图集');
+    loadSelected();
+}
+function loadSelected() {
+    const model = state.models.find(model => model.id === state.selected);
+    if (!model || !$('atlas').value) return;
+    if (!state.versions.includes(model.version)) return showError('该版本暂不支持：' + model.version);
+    removeViewer();
+    clearPreview('正在读取模型和纹理…');
+    status('正在读取模型和纹理…');
+    native('load', {model: model.id, atlas: $('atlas').value});
+}
+$('open').onclick = loadSelected;
+function startPreview(payload){state.payload=payload;$('zoomLevel').value='100%';$('alpha').value='auto';$('alpha').disabled=payload.version==='4.3';$('empty').hidden=true;let old=$('frame'),frame=document.createElement('iframe');frame.id='frame';frame.title='Spine 动画预览';frame.src='viewer.html#'+payload.version+(payload.legacy?'-legacy':'');old.replaceWith(frame);status('正在启动 Spine '+payload.version+' 播放器…')}
+const send=(action,value)=>$('frame').contentWindow.postMessage({action,value},'*');
+for(const k of ['animation','skin','speed','background','alpha'])$(k).onchange=()=>send(k,$(k).value);$('bones').onchange=()=>send('bones',$('bones').checked);$('toggle').onclick=()=>send('toggle');$('export').onclick=()=>send('export');
+for (const [button, action] of [['zoomOut','out'], ['zoomIn','in'], ['fit','fit']]) {
+    $(button).onclick = () => send('viewport', action);
+}
+window.addEventListener('message',e=>{if(e.source!==$('frame').contentWindow)return;if(e.data==='ready'&&state.payload)e.source.postMessage(state.payload,'*');if(!e.data||typeof e.data!=='object')return;if(e.data.status)status(e.data.status);if(typeof e.data.zoom==='number')$('zoomLevel').value=e.data.zoom+'%';if(e.data.metadata){for(let name of ['animation','skin']){let el=$(name),list=e.data.metadata[name+'s'];el.replaceChildren();for(let v of list){let o=document.createElement('option');o.value=v;o.textContent=v;el.appendChild(o)}if(e.data.metadata[name]&&list.includes(e.data.metadata[name]))el.value=e.data.metadata[name];el.disabled=!list.length}$('speed').value='1';$('background').value='#00000000';$('bones').checked=false;$('toggle').textContent='暂停';$('controls').hidden=false}if(e.data.sync){let x=e.data.sync;for(let k of ['animation','skin','speed']){let el=$(k),v=String(x[k]);if([...el.options].some(o=>o.value===v)&&el.value!==v)el.value=v}$('toggle').textContent=x.paused?'播放':'暂停';$('bones').checked=x.bones}if(typeof e.data.paused==='boolean')$('toggle').textContent=e.data.paused?'播放':'暂停';if(e.data.png)native('save',{data:e.data.png,name:state.payload.name.replace(/\.(json|skel|txt|bytes)$/i,'')+'.png'})});
+</script></body></html>

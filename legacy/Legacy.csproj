@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <SpineViewerSource Condition="'$(SpineViewerSource)' == ''">../../SpineViewer</SpineViewerSource>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>SpineLegacy</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <PublishAot>true</PublishAot>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <LinkerArg Include="-mmacosx-version-min=12.0" />
+    <Compile Include="Program.cs;Generated/*.cs" />
+    <Compile Include="$(SpineViewerSource)/SpineRuntimes/SpineRuntime34/**/*.cs;$(SpineViewerSource)/SpineRuntimes/SpineRuntime35/**/*.cs;$(SpineViewerSource)/SpineRuntimes/SpineRuntime36/**/*.cs;$(SpineViewerSource)/SpineRuntimes/SpineRuntime37/**/*.cs;$(SpineViewerSource)/SpineRuntimes/SpineRuntime38/**/*.cs" Exclude="$(SpineViewerSource)/SpineRuntimes/**/obj/**/*.cs;$(SpineViewerSource)/SpineRuntimes/SpineRuntime3*/Json.cs" />
+  </ItemGroup>
+</Project>

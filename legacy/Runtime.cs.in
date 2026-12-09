@@ -1,0 +1,183 @@
+#nullable enable
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SpineRuntimeRUNTIME_VERSION;
+#if V38
+using SpineRuntime38.Attachments;
+#endif
+
+namespace Legacy;
+
+sealed class RuntimeRUNTIME_VERSION : IPreview
+{
+    sealed class TexturePages(JsonElement dimensions) : TextureLoader
+    {
+        public void Load(AtlasPage page, string path)
+        {
+            page.rendererObject = page.name;
+            if (dimensions.TryGetProperty(page.name, out var size))
+            {
+                page.width = size[0].GetInt32();
+                page.height = size[1].GetInt32();
+            }
+        }
+
+        public void Unload(object texture) {}
+    }
+
+    static readonly int[] Quad = [0, 1, 2, 2, 3, 0];
+    readonly SkeletonData data;
+    readonly Skeleton skeleton;
+    readonly AnimationState state;
+#if V36 || V37 || V38
+    readonly SkeletonClipping clipping = new();
+#endif
+    string previousAnimation = "";
+    string previousSkin = "";
+    float previousTime;
+
+    public RuntimeRUNTIME_VERSION(string model, string atlas, bool isJson, JsonElement dimensions)
+    {
+        var textures = new Atlas(new StringReader(atlas), "", new TexturePages(dimensions));
+        if (isJson)
+        {
+#if V34
+            using var input = File.OpenText(model);
+            var json = JsonNode.Parse(input.ReadToEnd())?.AsObject() ?? throw new InvalidDataException("Invalid skeleton JSON.");
+            if (json["animations"] is JsonObject animations)
+            {
+                foreach (var entry in animations)
+                {
+                    if (entry.Value is JsonObject animation && animation.TryGetPropertyValue("ffd", out var deform) &&
+                        !animation.ContainsKey("deform"))
+                        animation["deform"] = deform?.DeepClone();
+                }
+            }
+            data = new SkeletonJson(textures).ReadSkeletonData(new StringReader(json.ToJsonString()));
+#else
+            data = new SkeletonJson(textures).ReadSkeletonData(model);
+#endif
+        }
+        else
+            data = new SkeletonBinary(textures).ReadSkeletonData(model);
+        skeleton = new Skeleton(data);
+        state = new AnimationState(new AnimationStateData(data));
+    }
+
+    public void Describe(Utf8JsonWriter output)
+    {
+        output.WriteStartObject();
+        output.WriteStartArray("animations");
+        foreach (var animation in data.Animations) output.WriteStringValue(animation.Name);
+        output.WriteEndArray();
+        output.WriteStartArray("skins");
+        foreach (var skin in data.Skins) output.WriteStringValue(skin.Name);
+        output.WriteEndArray();
+        output.WriteEndObject();
+    }
+
+    public void Frame(Utf8JsonWriter output, string animation, string skin, float time, bool bones)
+    {
+        if (animation != previousAnimation || skin != previousSkin || time < previousTime)
+        {
+            if (skin.Length > 0) skeleton.SetSkin(skin);
+            skeleton.SetToSetupPose();
+            state.ClearTracks();
+            if (animation.Length > 0) state.SetAnimation(0, animation, true);
+            previousAnimation = animation;
+            previousSkin = skin;
+            previousTime = 0;
+        }
+        var elapsed = time - previousTime;
+        previousTime = time;
+        skeleton.Update(elapsed);
+        state.Update(elapsed);
+        state.Apply(skeleton);
+        skeleton.UpdateWorldTransform();
+
+        output.WriteStartObject();
+        output.WriteStartArray("meshes");
+        foreach (var slot in skeleton.DrawOrder)
+        {
+            switch (slot.Attachment)
+            {
+                case RegionAttachment region:
+                    var vertices = new float[8];
+#if V36 || V37 || V38
+                    region.ComputeWorldVertices(slot.Bone, vertices, 0);
+#else
+                    region.ComputeWorldVertices(slot.Bone, vertices);
+#endif
+                    WriteMesh(output, slot, region.RendererObject, vertices, region.UVs, Quad, region.R, region.G, region.B, region.A);
+                    break;
+                case MeshAttachment mesh:
+                    var world = new float[mesh.WorldVerticesLength];
+                    mesh.ComputeWorldVertices(slot, world);
+                    WriteMesh(output, slot, mesh.RendererObject, world, mesh.UVs, mesh.Triangles, mesh.R, mesh.G, mesh.B, mesh.A);
+                    break;
+#if V36 || V37 || V38
+                case ClippingAttachment clip:
+                    clipping.ClipStart(slot, clip);
+                    continue;
+#endif
+            }
+#if V36 || V37 || V38
+            clipping.ClipEnd(slot);
+#endif
+        }
+#if V36 || V37 || V38
+        clipping.ClipEnd();
+#endif
+        output.WriteEndArray();
+        if (bones)
+        {
+            output.WriteStartArray("bones");
+            foreach (var bone in skeleton.Bones)
+            {
+                Numbers(output, [bone.WorldX, bone.WorldY,
+                    bone.WorldX + Math.Max(6, bone.Data.Length) * bone.A,
+                    bone.WorldY + Math.Max(6, bone.Data.Length) * bone.C]);
+            }
+            output.WriteEndArray();
+        }
+        output.WriteEndObject();
+    }
+
+    void WriteMesh(Utf8JsonWriter output, Slot slot, object? region, float[] vertices, float[] uvs,
+        int[] triangles, float r, float g, float b, float a)
+    {
+        if (region is not AtlasRegion texture || slot.A * a <= 0) return;
+#if V36 || V37 || V38
+        if (clipping.IsClipping)
+        {
+            clipping.ClipTriangles(vertices, vertices.Length, triangles, triangles.Length, uvs);
+            vertices = clipping.ClippedVertices.Items[..clipping.ClippedVertices.Count];
+            uvs = clipping.ClippedUVs.Items[..clipping.ClippedUVs.Count];
+            triangles = clipping.ClippedTriangles.Items[..clipping.ClippedTriangles.Count];
+        }
+#endif
+        if (triangles.Length == 0) return;
+        output.WriteStartArray();
+        output.WriteStringValue(texture.page.name);
+        output.WriteNumberValue((int)slot.Data.BlendMode);
+        Numbers(output, [skeleton.R * slot.R * r, skeleton.G * slot.G * g, skeleton.B * slot.B * b, skeleton.A * slot.A * a]);
+#if V36 || V37 || V38
+        Numbers(output, slot.HasSecondColor ? [slot.R2, slot.G2, slot.B2] : [0, 0, 0]);
+#else
+        Numbers(output, [0, 0, 0]);
+#endif
+        Numbers(output, vertices);
+        Numbers(output, uvs);
+        output.WriteStartArray();
+        foreach (var index in triangles) output.WriteNumberValue(index);
+        output.WriteEndArray();
+        output.WriteEndArray();
+    }
+
+    static void Numbers(Utf8JsonWriter output, float[] values)
+    {
+        output.WriteStartArray();
+        foreach (var value in values) output.WriteNumberValue(float.IsFinite(value) ? value : 0);
+        output.WriteEndArray();
+    }
+}

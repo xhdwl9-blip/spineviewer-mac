@@ -1,0 +1,60 @@
+<!doctype html><html><head><meta charset="utf-8"><style>html,body,#player{margin:0;width:100%;height:100%;background-color:#393b43;background-image:linear-gradient(45deg,#454750 25%,transparent 25%),linear-gradient(-45deg,#454750 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#454750 75%),linear-gradient(-45deg,transparent 75%,#454750 75%);background-size:24px 24px;background-position:0 0,0 12px,12px -12px,-12px 0}.preview-canvas{cursor:grab;touch-action:none;outline:none}
+.preview-canvas.dragging{cursor:grabbing}
+.preview-canvas:focus-visible{outline:2px solid #9c90fc;outline-offset:-2px}
+</style><script src="viewport-controls.js"></script><script>
+const [version, renderer] = location.hash.slice(1).split('-');
+let player = null;
+let legacyPlayer = null;
+let view = null;
+let atlasUsesPma = false;
+const script = document.createElement('script');
+if (renderer === 'legacy') {
+    script.src = 'legacy-viewer.js';
+} else {
+    const css = document.createElement('link');
+    css.rel = 'stylesheet';
+    css.href = 'runtimes/' + version + '.css';
+    document.head.append(css);
+    script.src = 'runtimes/' + version + '.js';
+}
+script.onload = () => parent.postMessage('ready', '*');
+script.onerror = () => parent.postMessage({status: '无法载入 Spine ' + version + ' 运行时'}, '*');
+document.head.append(script);
+const send=o=>parent.postMessage(o,'*'); setInterval(()=>{if(player&&player.skeleton)send({sync:{animation:player.config.animation||'',skin:(Array.isArray(player.config.skin)?player.config.skin[0]:player.config.skin)||'',speed:player.speed,paused:player.paused,bones:!!player.config.debug.bones}})},500);
+window.addEventListener('message',e=>{if(e.source!==parent||!e.data)return;try{let p=e.data;if (p.action === 'viewport') {
+    view?.action(p.value);
+    return;
+}
+if (legacyPlayer && !p.raw) {
+    legacyPlayer.action(p);
+    return;
+}
+if (p.legacy) {
+    legacyPlayer = new LegacyViewer(document.getElementById('player'), p, send);
+    view = new ViewportControls(legacyPlayer.canvas, zoom => send({zoom}));
+    legacyPlayer.view = view;
+    legacyPlayer.start(p).catch(error => send({status: '加载失败：' + error.message}));
+    return;
+}
+if(p.raw){
+atlasUsesPma = p.premultipliedAlpha === true;
+const alphaNotice = p.mixedAlpha ? ' · 图集页的 Alpha 标记不一致' : '';
+let cfg={atlasUrl:'atlas.atlas',rawDataURIs:p.raw,showControls:true,alpha:true,backgroundColor:'#00000000',preserveDrawingBuffer:true,
+premultipliedAlpha: atlasUsesPma,
+update: obj => view?.applyToCamera(obj.sceneRenderer.camera),
+success:obj=>{
+    player = obj;
+    view = new ViewportControls(obj.canvas, zoom => send({zoom}));
+    if (version === '3.8') {
+        const renderer = obj.sceneRenderer;
+        const begin = renderer.begin;
+        renderer.begin = function () {
+            view.applyToCamera(this.camera);
+            return begin.call(this);
+        };
+    }
+    let sk=obj.skeleton;send({status:'已打开 '+p.name+' · Spine '+version+alphaNotice,metadata:{animations:sk.data.animations.map(x=>x.name),skins:sk.data.skins.map(x=>x.name),animation:obj.config.animation||'',skin:(Array.isArray(obj.config.skin)?obj.config.skin[0]:obj.config.skin)||''}})},error:(obj,msg)=>send({status:'加载失败：'+msg})};if(version==='4.3')cfg.skeleton=p.isJson?'model.json':'model.skel';else if(p.isJson)cfg.jsonUrl='model.json';else if(version==='3.8')cfg.skelUrl='model.skel';else cfg.binaryUrl='model.skel';new spine.SpinePlayer('player',cfg);return}if(!player||!player.skeleton)return;switch(p.action){case 'animation':player.config.animation=p.value;player.playTime=0;player.setAnimation(p.value,true);break;case 'skin':player.config.skin=version==='4.3'?[p.value]:p.value;player.skeleton.setSkinByName(p.value);player.skeleton.setSlotsToSetupPose();player.animationState.apply(player.skeleton);break;case 'speed':player.speed=Number(p.value);break;case 'toggle':if(player.paused)player.play();else player.pause();send({paused:player.paused});break;case 'background':player.config.backgroundColor=p.value;player.config.fullScreenBackgroundColor=p.value;if(player.bg)player.bg.setFromString(p.value);if(player.bgFullscreen)player.bgFullscreen.setFromString(p.value);break;case 'alpha':
+    player.config.premultipliedAlpha = p.value === 'pma' || (p.value === 'auto' && atlasUsesPma);
+    break;
+case 'bones':player.config.debug.bones=!!p.value;break;case 'export':requestAnimationFrame(()=>{try{let data=player.canvas.toDataURL('image/png');send({png:data})}catch(err){send({status:'导出失败：'+err.message})}});break}}catch(err){send({status:'操作失败：'+err.message})}});
+</script></head><body><div id="player"></div></body></html>
