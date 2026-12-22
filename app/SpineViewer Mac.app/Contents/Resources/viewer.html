@@ -7,6 +7,39 @@ let player = null;
 let legacyPlayer = null;
 let view = null;
 let atlasUsesPma = false;
+let gifCapture = null;
+const delay = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+async function captureGIF(options) {
+    if (gifCapture) return;
+    const canvas = player?.canvas || legacyPlayer?.canvas;
+    if (!canvas) {
+        send({status: '导出失败：预览画布尚未准备好'});
+        return;
+    }
+    const id = Number(options?.id);
+    const fps = Math.max(1, Math.min(30, Number(options?.fps) || 12));
+    const duration = Math.max(0.1, Math.min(30, Number(options?.duration) || 3));
+    const total = Math.max(1, Math.round(duration * fps));
+    gifCapture = {id};
+    const started = performance.now();
+    try {
+        for (let index = 0; index < total; index++) {
+            if (gifCapture?.id !== id) return;
+            await nextFrame();
+            if (gifCapture?.id !== id) return;
+            const data = canvas.toDataURL('image/png');
+            send({gifFrame: {id, index, total, data}});
+            const due = started + (index + 1) * 1000 / fps;
+            await delay(Math.max(0, due - performance.now()));
+        }
+        if (gifCapture?.id === id) send({gifDone: {id, total}});
+    } catch (error) {
+        if (gifCapture?.id === id) send({gifError: {id, error: error.message || String(error)}});
+    } finally {
+        if (gifCapture?.id === id) gifCapture = null;
+    }
+}
 const script = document.createElement('script');
 if (renderer === 'legacy') {
     script.src = 'legacy-viewer.js';
@@ -21,7 +54,15 @@ script.onload = () => parent.postMessage('ready', '*');
 script.onerror = () => parent.postMessage({status: '无法载入 Spine ' + version + ' 运行时'}, '*');
 document.head.append(script);
 const send=o=>parent.postMessage(o,'*'); setInterval(()=>{if(player&&player.skeleton)send({sync:{animation:player.config.animation||'',skin:(Array.isArray(player.config.skin)?player.config.skin[0]:player.config.skin)||'',speed:player.speed,paused:player.paused,bones:!!player.config.debug.bones}})},500);
-window.addEventListener('message',e=>{if(e.source!==parent||!e.data)return;try{let p=e.data;if (p.action === 'viewport') {
+window.addEventListener('message',e=>{if(e.source!==parent||!e.data)return;try{let p=e.data;if (p.action === 'gifStart') {
+    captureGIF(p.value);
+    return;
+}
+if (p.action === 'gifCancel') {
+    gifCapture = null;
+    return;
+}
+if (p.action === 'viewport') {
     view?.action(p.value);
     return;
 }

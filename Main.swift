@@ -1,4 +1,6 @@
 import Cocoa
+import ImageIO
+import UniformTypeIdentifiers
 import WebKit
 
 struct AtlasTexturePage {
@@ -38,6 +40,79 @@ func atlasTexturePages(_ atlas: String) -> [AtlasTexturePage] {
     return pages
 }
 
+final class GIFEncoder {
+    let id: Int
+    let url: URL
+    let frameDelay: Double
+    let expectedFrames: Int
+    private(set) var frameCount = 0
+    private var destination: CGImageDestination?
+    private var failure: Error?
+
+    init(id: Int, url: URL, fps: Double, expectedFrames: Int) {
+        self.id = id
+        self.url = url
+        self.frameDelay = 1 / fps
+        self.expectedFrames = expectedFrames
+    }
+
+    func append(_ data: Data) throws {
+        if let failure { throw failure }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw gifError("无法读取 GIF 帧")
+        }
+
+        if destination == nil {
+            guard let destination = CGImageDestinationCreateWithURL(
+                url as CFURL, UTType.gif.identifier as CFString, expectedFrames, nil
+            ) else {
+                throw gifError("无法创建 GIF 文件")
+            }
+            self.destination = destination
+            let properties: [CFString: Any] = [
+                kCGImagePropertyGIFDictionary: [
+                    kCGImagePropertyGIFLoopCount: 0
+                ] as [CFString: Any]
+            ]
+            CGImageDestinationSetProperties(destination, properties as CFDictionary)
+        }
+
+        guard let destination else { throw gifError("无法创建 GIF 编码器") }
+        let frameProperties: [CFString: Any] = [
+            kCGImagePropertyGIFDictionary: [
+                kCGImagePropertyGIFDelayTime: frameDelay,
+                kCGImagePropertyGIFUnclampedDelayTime: frameDelay
+            ] as [CFString: Any]
+        ]
+        CGImageDestinationAddImage(destination, image, frameProperties as CFDictionary)
+        frameCount += 1
+    }
+
+    func finish() throws {
+        if let failure { throw failure }
+        guard frameCount > 0 else { throw gifError("没有可写入的 GIF 帧") }
+        guard let destination, CGImageDestinationFinalize(destination) else {
+            throw gifError("GIF 文件写入失败")
+        }
+        self.destination = nil
+    }
+
+    func cancel() {
+        destination = nil
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    func markFailed(_ error: Error) {
+        failure = error
+        cancel()
+    }
+}
+
+private func gifError(_ description: String) -> NSError {
+    NSError(domain: "SpineViewerGIF", code: 1, userInfo: [NSLocalizedDescriptionKey: description])
+}
+
 final class AppDelegate:NSObject,NSApplicationDelegate,WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
  var window: NSWindow!
  var web: PreviewWebView!
@@ -47,7 +122,10 @@ final class AppDelegate:NSObject,NSApplicationDelegate,WKScriptMessageHandler, W
  var generation = 0
  var imagePaths = Set<String>()
  var legacy: LegacyProcess?
+ var gifEncoder: GIFEncoder?
+ var gifID = 0
  let frameQueue = DispatchQueue(label: "SpineViewer.frames")
+ let gifQueue = DispatchQueue(label: "SpineViewer.gif")
  let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/SpineLegacy")
 
  func applicationDidFinishLaunching(_ notification: Notification) {
@@ -65,7 +143,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate,WKScriptMessageHandler, W
     window.center()
     window.minSize = NSSize(width: 780, height: 500)
     let config = WKWebViewConfiguration()
-    for name in ["folder", "files", "load", "save", "reset", "sidebar", "assetMenu"] {
+    for name in ["folder", "files", "load", "save", "gif", "gifFrame", "gifDone", "gifError", "reset", "sidebar", "assetMenu"] {
         config.userContentController.add(self, name: name)
     }
     config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "legacyFrame")
@@ -100,7 +178,28 @@ final class AppDelegate:NSObject,NSApplicationDelegate,WKScriptMessageHandler, W
         if let values = message.body as? [String: String], let data = values["data"], let name = values["name"] {
             savePNG(data, name: name)
         }
+    case "gif":
+        if let values = message.body as? [String: String] {
+            beginGIF(name: values["name"] ?? "animation.gif")
+        }
+    case "gifFrame":
+        if let values = message.body as? [String: Any],
+           let id = values["id"] as? Int,
+           let data = values["data"] as? String {
+            appendGIFFrame(id: id, encoded: data)
+        }
+    case "gifDone":
+        if let values = message.body as? [String: Any], let id = values["id"] as? Int {
+            finishGIF(id: id)
+        }
+    case "gifError":
+        if let values = message.body as? [String: Any],
+           let id = values["id"] as? Int,
+           let description = values["error"] as? String {
+            failGIF(id: id, description: description)
+        }
     case "reset":
+        cancelGIF()
         generation += 1
         items.removeAll()
         imagePaths.removeAll()
@@ -211,6 +310,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate,WKScriptMessageHandler, W
  }
 
  func load(modelID: String, atlasID: String) {
+    cancelGIF()
     guard let model = items[modelID], let format = skeletonFormat(model) else {
         call("showError", "无法读取骨骼或识别版本")
         return
@@ -312,6 +412,98 @@ final class AppDelegate:NSObject,NSApplicationDelegate,WKScriptMessageHandler, W
   let prefix="data:image/png;base64,";guard encoded.hasPrefix(prefix),encoded.count < 100_000_000,let data=Data(base64Encoded:String(encoded.dropFirst(prefix.count))),data.starts(with:[137,80,78,71,13,10,26,10]) else{call("status","导出失败：无法生成 PNG 数据");return}
   let p=NSSavePanel();p.nameFieldStringValue=URL(fileURLWithPath:name).lastPathComponent;p.allowedContentTypes=[.png];p.canCreateDirectories=true;savePanel=p
   p.beginSheetModal(for:window){[weak self] result in guard let self=self else{return};defer{self.savePanel=nil};guard result == .OK,let url=p.url else{return};do{try data.write(to:url,options:.atomic);self.call("status","已导出 PNG："+url.lastPathComponent)}catch{self.call("status","导出失败："+error.localizedDescription)}}
+ }
+
+ func beginGIF(name: String) {
+    cancelGIF()
+    gifID += 1
+    let id = gifID
+    let duration = 3.0
+    let fps = 12.0
+    let expectedFrames = Int(duration * fps)
+    let baseName = URL(fileURLWithPath: name).deletingPathExtension().lastPathComponent
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = (baseName.isEmpty ? "animation" : baseName) + ".gif"
+    panel.allowedContentTypes = [.gif]
+    panel.canCreateDirectories = true
+    savePanel = panel
+    panel.beginSheetModal(for: window) { [weak self] result in
+        guard let self else { return }
+        defer { self.savePanel = nil }
+        guard result == .OK, let url = panel.url else { return }
+        let encoder = GIFEncoder(id: id, url: url, fps: fps, expectedFrames: expectedFrames)
+        self.gifEncoder = encoder
+        self.call("beginGifExport", ["id": id, "duration": duration, "fps": fps])
+    }
+ }
+
+ func cancelGIF() {
+    gifID += 1
+    guard let encoder = gifEncoder else { return }
+    gifEncoder = nil
+    gifQueue.async { encoder.cancel() }
+    call("cancelGifExport", NSNull())
+ }
+
+ func appendGIFFrame(id: Int, encoded: String) {
+    guard let encoder = gifEncoder, encoder.id == id else { return }
+    let prefix = "data:image/png;base64,"
+    guard encoded.hasPrefix(prefix),
+          let data = Data(base64Encoded: String(encoded.dropFirst(prefix.count))) else {
+        failGIF(id: id, description: "无法读取 GIF 帧数据")
+        return
+    }
+    gifQueue.async { [weak self, weak encoder] in
+        guard let self, let encoder else { return }
+        do {
+            try encoder.append(data)
+            let count = encoder.frameCount
+            DispatchQueue.main.async {
+                guard self.gifEncoder === encoder else { return }
+                self.call("gifExportProgress", ["count": count, "total": encoder.expectedFrames])
+            }
+        } catch {
+            encoder.markFailed(error)
+            DispatchQueue.main.async {
+                guard self.gifEncoder === encoder else { return }
+                self.gifEncoder = nil
+                self.call("endGifExport", NSNull())
+                self.call("status", "导出失败：" + error.localizedDescription)
+            }
+        }
+    }
+ }
+
+ func finishGIF(id: Int) {
+    guard let encoder = gifEncoder, encoder.id == id else { return }
+    gifQueue.async { [weak self, weak encoder] in
+        guard let self, let encoder else { return }
+        do {
+            try encoder.finish()
+            DispatchQueue.main.async {
+                guard self.gifEncoder === encoder else { return }
+                self.gifEncoder = nil
+                self.call("endGifExport", NSNull())
+                self.call("status", "已导出 GIF：" + encoder.url.lastPathComponent)
+            }
+        } catch {
+            encoder.cancel()
+            DispatchQueue.main.async {
+                guard self.gifEncoder === encoder else { return }
+                self.gifEncoder = nil
+                self.call("endGifExport", NSNull())
+                self.call("status", "导出失败：" + error.localizedDescription)
+            }
+        }
+    }
+ }
+
+ func failGIF(id: Int, description: String) {
+    guard let encoder = gifEncoder, encoder.id == id else { return }
+    gifEncoder = nil
+    gifQueue.async { encoder.cancel() }
+    call("endGifExport", NSNull())
+    call("status", "导出失败：" + description)
  }
  func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{true}
 }

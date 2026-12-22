@@ -17,7 +17,7 @@ aside{position:relative;min-height:0}
 <output id="zoomLevel" aria-label="相对适应窗口的缩放比例">100%</output>
 <button id="zoomIn" class="alt" aria-label="放大" title="放大（+）">+</button>
 <button id="fit" class="alt" title="适应窗口（双击画布或按 0）">适应窗口</button>
-</span><button id="export">导出 PNG</button></div><div id="empty" class="empty">导入 Spine 导出文件夹<br>选择左侧素材开始预览</div><iframe id="frame" hidden></iframe></main></div><script>
+</span><button id="export">导出 PNG</button><button id="exportGif" class="alt" title="录制当前动画 3 秒，12 帧/秒">导出 GIF</button></div><div id="empty" class="empty">导入 Spine 导出文件夹<br>选择左侧素材开始预览</div><iframe id="frame" hidden></iframe></main></div><script>
 const $=id=>document.getElementById(id), state={models:[],atlases:[],versions:[],visibleModels:300,selected:null,payload:null};const native=(name,body={})=>window.webkit.messageHandlers[name].postMessage(body);function status(s){$('status').textContent=s}function clearPreview(text){$('controls').hidden=true;$('frame').hidden=true;$('empty').hidden=false;$('empty').textContent=text}function showError(s){clearPreview('无法预览，请查看上方提示');status(s)}
 function showFolderDrop(show) {
     $('dropTarget').hidden = !show;
@@ -178,9 +178,23 @@ function loadSelected() {
 $('open').onclick = loadSelected;
 function startPreview(payload){state.payload=payload;$('zoomLevel').value='100%';$('alpha').value='auto';$('alpha').disabled=payload.version==='4.3';$('empty').hidden=true;let old=$('frame'),frame=document.createElement('iframe');frame.id='frame';frame.title='Spine 动画预览';frame.src='viewer.html#'+payload.version+(payload.legacy?'-legacy':'');old.replaceWith(frame);status('正在启动 Spine '+payload.version+' 播放器…')}
 const send=(action,value)=>$('frame').contentWindow.postMessage({action,value},'*');
-for(const k of ['animation','skin','speed','background','alpha'])$(k).onchange=()=>send(k,$(k).value);$('bones').onchange=()=>send('bones',$('bones').checked);$('toggle').onclick=()=>send('toggle');$('export').onclick=()=>send('export');
+function beginGifExport(options) {
+    for (const control of $('controls').querySelectorAll('button,select,input')) control.disabled = true;
+    status('正在录制 GIF…');
+    send('gifStart', options);
+}
+function gifExportProgress(progress) {
+    status('正在生成 GIF… ' + progress.count + '/' + progress.total);
+}
+function endGifExport() {
+    for (const control of $('controls').querySelectorAll('button,select,input')) control.disabled = false;
+}
+function cancelGifExport() {
+    if ($('frame').contentWindow) send('gifCancel');
+}
+for(const k of ['animation','skin','speed','background','alpha'])$(k).onchange=()=>send(k,$(k).value);$('bones').onchange=()=>send('bones',$('bones').checked);$('toggle').onclick=()=>send('toggle');$('export').onclick=()=>send('export');$('exportGif').onclick=()=>native('gif',{name:state.payload?.name?.replace(/\.(json|skel|txt|bytes)$/i,'')||'animation'});
 for (const [button, action] of [['zoomOut','out'], ['zoomIn','in'], ['fit','fit']]) {
     $(button).onclick = () => send('viewport', action);
 }
-window.addEventListener('message',e=>{if(e.source!==$('frame').contentWindow)return;if(e.data==='ready'&&state.payload)e.source.postMessage(state.payload,'*');if(!e.data||typeof e.data!=='object')return;if(e.data.status)status(e.data.status);if(typeof e.data.zoom==='number')$('zoomLevel').value=e.data.zoom+'%';if(e.data.metadata){for(let name of ['animation','skin']){let el=$(name),list=e.data.metadata[name+'s'];el.replaceChildren();for(let v of list){let o=document.createElement('option');o.value=v;o.textContent=v;el.appendChild(o)}if(e.data.metadata[name]&&list.includes(e.data.metadata[name]))el.value=e.data.metadata[name];el.disabled=!list.length}$('speed').value='1';$('background').value='#00000000';$('bones').checked=false;$('toggle').textContent='暂停';$('controls').hidden=false}if(e.data.sync){let x=e.data.sync;for(let k of ['animation','skin','speed']){let el=$(k),v=String(x[k]);if([...el.options].some(o=>o.value===v)&&el.value!==v)el.value=v}$('toggle').textContent=x.paused?'播放':'暂停';$('bones').checked=x.bones}if(typeof e.data.paused==='boolean')$('toggle').textContent=e.data.paused?'播放':'暂停';if(e.data.png)native('save',{data:e.data.png,name:state.payload.name.replace(/\.(json|skel|txt|bytes)$/i,'')+'.png'})});
+window.addEventListener('message',e=>{if(e.source!==$('frame').contentWindow)return;if(e.data==='ready'&&state.payload)e.source.postMessage(state.payload,'*');if(!e.data||typeof e.data!=='object')return;if(e.data.status)status(e.data.status);if(typeof e.data.zoom==='number')$('zoomLevel').value=e.data.zoom+'%';if(e.data.metadata){for(let name of ['animation','skin']){let el=$(name),list=e.data.metadata[name+'s'];el.replaceChildren();for(let v of list){let o=document.createElement('option');o.value=v;o.textContent=v;el.appendChild(o)}if(e.data.metadata[name]&&list.includes(e.data.metadata[name]))el.value=e.data.metadata[name];el.disabled=!list.length}$('speed').value='1';$('background').value='#00000000';$('bones').checked=false;$('toggle').textContent='暂停';$('controls').hidden=false}if(e.data.sync){let x=e.data.sync;for(let k of ['animation','skin','speed']){let el=$(k),v=String(x[k]);if([...el.options].some(o=>o.value===v)&&el.value!==v)el.value=v}$('toggle').textContent=x.paused?'播放':'暂停';$('bones').checked=x.bones}if(typeof e.data.paused==='boolean')$('toggle').textContent=e.data.paused?'播放':'暂停';if(e.data.png)native('save',{data:e.data.png,name:state.payload.name.replace(/\.(json|skel|txt|bytes)$/i,'')+'.png'});if(e.data.gifFrame)native('gifFrame',e.data.gifFrame);if(e.data.gifDone)native('gifDone',e.data.gifDone);if(e.data.gifError)native('gifError',e.data.gifError)});
 </script></body></html>
